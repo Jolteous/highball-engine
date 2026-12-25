@@ -25,10 +25,10 @@ macOS 27.0), stepped over `41 0F 1F C3`, `0F 1F C0`, `66 0F 1F C0` and `48 0F 1F
 runs (PR #64). Not yet built on its own in a full engine build.
 
 diff --git a/dlls/ntdll/unix/signal_x86_64.c b/dlls/ntdll/unix/signal_x86_64.c
-index 360d49a..7c737de 100644
+index 91926a8..7eb4218 100644
 --- a/dlls/ntdll/unix/signal_x86_64.c
 +++ b/dlls/ntdll/unix/signal_x86_64.c
-@@ -2017,6 +2017,62 @@ static inline BOOL handle_cet_nop( ucontext_t *sigcontext, CONTEXT *context )
+@@ -1998,6 +1998,62 @@ static inline BOOL handle_cet_nop( ucontext_t *sigcontext, CONTEXT *context )
      return FALSE;
  }
  
@@ -91,13 +91,11 @@ index 360d49a..7c737de 100644
  /***********************************************************************
   *           emulate_xgetbv
   *
-@@ -2565,8 +2621,16 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
- #ifdef __APPLE__
-         /* CW HACK 20186 */
+@@ -2518,6 +2574,14 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
          if (handle_cet_nop( ucontext, &context.c )) return;
-+        if (handle_multibyte_nop( ucontext, &context.c )) return;
          /* CW HACK 23427 */
          if (emulate_xgetbv( ucontext, &context.c )) return;
++        if (handle_multibyte_nop( ucontext, &context.c )) return;
 +        /* Endfield_FineWine stage-2 fix: Rosetta reports privileged instructions (e.g. mov reg,cr3
 +           in ACE-BASE.sys) as invalid-opcode faults instead of #GP, so Wine would hand the app an
 +           EXCEPTION_ILLEGAL_INSTRUCTION where on Linux (#GP) it gets EXCEPTION_PRIV_INSTRUCTION.
