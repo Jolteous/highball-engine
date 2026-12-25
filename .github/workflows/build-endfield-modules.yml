@@ -1,0 +1,110 @@
+name: build-endfield-modules
+# Builds only the Wine modules that patches 0048-0054 change, from the same pinned CrossOver
+# 26.3 source and the same patch series as build.yml, for laying over x64-crossover26.3-r37
+# (built from main 98195a8, the commit these patches start from) while retesting Arknights:
+# Endfield. Test branch only, not part of any pull request. Homebrew no longer has Intel
+# bottles for ccache, GStreamer and SDL (it builds LLVM, Rust and GTK from source), and none of
+# these modules link them, so this installs only mingw-w64, bison and molten-vk, which still
+# have bottles, and never upgrades what the runner already has.
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish the modules as a GitHub release"
+        type: boolean
+        default: true
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_UPGRADE: "1"
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: pinned source
+        run: |
+          set -euo pipefail
+          url=$(python3 -c 'import json;print(json.load(open("inputs.json"))["wine"]["url"])')
+          sha=$(python3 -c 'import json;print(json.load(open("inputs.json"))["wine"]["sha256"])')
+          curl -sSL -o crossover-sources.tar.gz "$url"
+          echo "$sha  crossover-sources.tar.gz" | shasum -a 256 -c -
+          mkdir -p src && tar -xzf crossover-sources.tar.gz -C src
+      - name: apply patch series
+        run: |
+          set -euo pipefail
+          cd src/sources/wine
+          for p in ../../../patches/*.patch; do [ -e "$p" ] || continue; echo "applying $p"; patch -p1 < "$p"; done
+      - name: toolchain
+        run: |
+          set -euo pipefail
+          brew install -q mingw-w64 bison molten-vk
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          x86_64-w64-mingw32-gcc --version | head -1
+          i686-w64-mingw32-gcc --version | head -1
+      - name: configure and build the changed modules
+        run: |
+          set -euo pipefail
+          mkdir -p build && cd build
+          ../src/sources/wine/configure \
+            --enable-archs=i386,x86_64 \
+            --with-mingw \
+            --without-alsa --without-capi --with-coreaudio --without-cups --without-dbus \
+            --without-fontconfig --without-freetype --without-gnutls --without-gphoto --without-gstreamer \
+            --without-krb5 --without-netapi --without-oss --without-pulse \
+            --without-sane --without-sdl --without-udev --without-usb --without-v4l2 --without-x \
+            --disable-tests \
+            CC="clang" CXX="clang++" \
+            CROSSCC="x86_64-w64-mingw32-gcc" \
+            i386_CC="i686-w64-mingw32-gcc" x86_64_CC="x86_64-w64-mingw32-gcc" \
+            i386_CFLAGS="-g -O2 -msse2 -mfpmath=sse -mincoming-stack-boundary=2"
+          make -j"$(sysctl -n hw.ncpu)" \
+            dlls/ntdll/ntdll.so server/wineserver dlls/winemac.drv/winemac.so \
+            dlls/ntoskrnl.exe/x86_64-windows/ntoskrnl.exe dlls/kernel32/x86_64-windows/kernel32.dll \
+            programs/lsass/x86_64-windows/lsass.exe dlls/dwmapi/x86_64-windows/dwmapi.dll \
+            dlls/dwmapi/i386-windows/dwmapi.dll
+      - name: package
+        run: |
+          set -euo pipefail
+          cd build
+          mkdir -p ../out/endfield-modules
+          o=../out/endfield-modules
+          cp dlls/ntdll/ntdll.so dlls/winemac.drv/winemac.so server/wineserver "$o/"
+          cp dlls/ntoskrnl.exe/x86_64-windows/ntoskrnl.exe dlls/kernel32/x86_64-windows/kernel32.dll \
+             programs/lsass/x86_64-windows/lsass.exe dlls/dwmapi/x86_64-windows/dwmapi.dll "$o/"
+          cp dlls/dwmapi/i386-windows/dwmapi.dll "$o/dwmapi-i386.dll"
+          strip -x -S "$o/ntdll.so" "$o/winemac.so" "$o/wineserver"
+          for f in "$o"/*.exe "$o"/*.dll; do
+            case "$f" in *-i386.dll) i686-w64-mingw32-strip --strip-debug "$f" ;; *) x86_64-w64-mingw32-strip --strip-debug "$f" ;; esac
+          done
+          left=$(otool -l "$o/ntdll.so" "$o/winemac.so" "$o/wineserver" | grep -E '^ +(name|path) /(usr/local|opt/homebrew)/' || true)
+          if [ -n "$left" ]; then echo "Homebrew paths in the modules:"; echo "$left"; exit 1; fi
+          otool -L "$o/ntdll.so" "$o/winemac.so"
+          cd ../out
+          ( cd endfield-modules && shasum -a 256 * > SHA256SUMS && cat SHA256SUMS )
+          name="endfield-modules-r37base-$(date -u +%Y%m%dT%H%M%SZ)"
+          tar -czf "${name}.tar.gz" endfield-modules
+          shasum -a 256 "${name}.tar.gz" | tee "${name}.tar.gz.sha256"
+          ls -la "${name}.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: endfield-modules
+          path: |
+            out/endfield-modules-*.tar.gz
+            out/endfield-modules-*.tar.gz.sha256
+          retention-days: 14
+      - name: publish release
+        if: ${{ github.event.inputs.publish_release == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd out
+          f=$(ls endfield-modules-*.tar.gz | head -1)
+          tag="${f%.tar.gz}"
+          gh release create "$tag" "$f" "$f.sha256" --title "$tag" --notes "Wine modules changed by patches 0048-0054 (Arknights: Endfield retest), built from the pinned CrossOver 26.3 source with this repository's patch series by run ${{ github.run_id }}, for laying over x64-crossover26.3-r37. Checksum in the .sha256 file."
