@@ -41,9 +41,20 @@ jobs:
           cd src/sources/wine
           for p in ../../../patches/*.patch; do [ -e "$p" ] || continue; echo "applying $p"; patch -p1 < "$p"; done
       - name: toolchain
+        env:
+          HOMEBREW_CORE_PIN: 252c29dbece147fa170e1755c0d68c18ffe3d651
         run: |
           set -euo pipefail
-          brew install -q mingw-w64 bison molten-vk
+          # As in build.yml (ec98c06): today's formulae make Homebrew compile mingw-w64's
+          # dependencies from source on Intel, so install from homebrew-core as it was on
+          # 2026-09-01, whose Intel bottles are still on ghcr.io.
+          core="$(brew --repository)/Library/Taps/homebrew/homebrew-core"
+          rm -rf "$core"; mkdir -p "$core"
+          git -C "$core" init -q
+          git -C "$core" remote add origin https://github.com/Homebrew/homebrew-core
+          git -C "$core" fetch -q --depth 1 origin "$HOMEBREW_CORE_PIN"
+          git -C "$core" checkout -q FETCH_HEAD
+          HOMEBREW_NO_INSTALL_FROM_API=1 brew install -q mingw-w64 bison molten-vk
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
           x86_64-w64-mingw32-gcc --version | head -1
           i686-w64-mingw32-gcc --version | head -1
